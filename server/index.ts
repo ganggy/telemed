@@ -54,8 +54,16 @@ const TELEMED_ADP_CODE = String(businessRules?.adp_codes?.telmed || 'TELMED').tr
 const TELEMED_EXPORT_CODE = String(businessRules?.project_codes?.ovstist_tele || '5').trim();
 const TELEMED_CLAIM_AMOUNT = 50;
 const CIVIL_TARGETS_PATH = path.resolve(process.cwd(), 'data', 'civil-service-targets.json');
-const CIVIL_SERVICE_KEYS = ['thai', 'physical', 'dental', 'dialysis', 'pcu', 'emergency', 'outpatient'] as const;
+const CIVIL_SERVICE_KEYS = ['thai', 'physical', 'dental', 'dialysis', 'pcu', 'emergency', 'outpatient', 'inpatient'] as const;
 const CIVIL_RIGHT_KEYS = ['OFC', 'LGO'] as const;
+const ALL_BILLING_RIGHT_KEYS = ['OFC', 'LGO', 'PRB', 'CSH', 'SSO_OUT'] as const;
+const BILLING_RIGHT_LABELS: Record<string, string> = {
+  OFC: 'ข้าราชการ (OFC)',
+  LGO: 'อปท. (LGO)',
+  PRB: 'พ.ร.บ.',
+  CSH: 'ชำระเงิน',
+  SSO_OUT: 'ประกันสังคมนอกเครือข่าย',
+};
 const DEFAULT_CIVIL_VISIT_TARGET = 120;
 
 const pool = mysql.createPool({
@@ -147,13 +155,14 @@ const buildTelemedExistsSql = (visitAlias: string, ovstistAlias: string) => `
   )
 `;
 
-const getTelemedVisitDetail = async (vn: string) => {
+const getTelemedVisitDetail = async (vnOrAn: string) => {
   const connection = await getConnection();
   try {
     const [visitRows] = await connection.query(
       `
       SELECT
         o.vn,
+        COALESCE(o.an, '') AS an,
         o.hn,
         DATE_FORMAT(o.vstdate, '%Y-%m-%d') AS serviceDate,
         DATE_FORMAT(o.vsttime, '%H:%i') AS serviceTime,
@@ -176,19 +185,28 @@ const getTelemedVisitDetail = async (vn: string) => {
           ) THEN ${TELEMED_CLAIM_AMOUNT}
           ELSE 0
         END AS claimAmount,
-        COALESCE((SELECT SUM(COALESCE(oo.sum_price, oo.qty * oo.unitprice, 0)) FROM opitemrece oo WHERE oo.vn = o.vn), 0) AS totalAmount
+        COALESCE((
+          SELECT SUM(COALESCE(oo.sum_price, oo.qty * oo.unitprice, 0))
+          FROM opitemrece oo
+          WHERE oo.vn = o.vn OR (COALESCE(o.an, '') <> '' AND oo.an = o.an)
+        ), 0) AS totalAmount
       FROM ovst o
       LEFT JOIN patient pt ON pt.hn = o.hn
       LEFT JOIN pttype ptt ON ptt.pttype = o.pttype
       LEFT JOIN ovstist ov ON ov.ovstist = o.ovstist
-      WHERE o.vn = ?
+      WHERE o.vn = ? OR o.an = ?
       LIMIT 1
       `,
-      [vn]
+      [vnOrAn, vnOrAn]
     );
 
     const visit = Array.isArray(visitRows) ? (visitRows as Record<string, unknown>[])[0] : null;
     if (!visit) return null;
+
+    const visitVn = toText(visit.vn);
+    const visitAn = toText(visit.an);
+    const itemWhere = visitAn ? `(oo.vn = ? OR oo.an = ?)` : `oo.vn = ?`;
+    const itemParams = visitAn ? [visitVn, visitAn] : [visitVn];
 
     const [itemRows] = await connection.query(
       `
@@ -213,10 +231,10 @@ const getTelemedVisitDetail = async (vn: string) => {
       LEFT JOIN drugitems di ON di.icode = oo.icode
       LEFT JOIN nondrugitems ndi ON ndi.icode = oo.icode
       LEFT JOIN income inc ON inc.income = oo.income
-      WHERE oo.vn = ?
+      WHERE ${itemWhere}
       ORDER BY isTelemed DESC, oo.income, itemName
       `,
-      [vn]
+      itemParams
     );
 
     return {
@@ -443,13 +461,37 @@ const getTelemedDashboardSummary = async (start: string, end: string) => {
 const getCivilServiceSummary = async (start: string, end: string, staffOnly = false) => {
   const connection = await getConnection();
   const staffFilterSql = staffOnly ? `AND staff.cid IS NOT NULL` : '';
+
+  const rightCodeExpr = `
+    CASE
+      WHEN UPPER(COALESCE(ptt.hipdata_code, '')) = 'OFC' THEN 'OFC'
+      WHEN UPPER(COALESCE(ptt.hipdata_code, '')) = 'LGO' THEN 'LGO'
+      WHEN ptt.pttype IN ('36', '38', '83', '84', '85')
+        OR UPPER(COALESCE(ptt.hipdata_code, '')) IN ('A9', 'INS')
+        OR COALESCE(ptt.name, '') LIKE '%พรบ%' THEN 'PRB'
+      WHEN UPPER(COALESCE(ptt.hipdata_code, '')) = 'CSH' THEN 'CSH'
+      WHEN ptt.pttype IN ('32', '35') THEN 'SSO_OUT'
+      ELSE ''
+    END
+  `;
+
+  const rightFilterSql = `
+    (
+      UPPER(COALESCE(ptt.hipdata_code, '')) IN ('OFC', 'LGO', 'CSH', 'A9', 'INS')
+      OR ptt.pttype IN ('32', '35', '36', '38', '83', '84', '85')
+      OR COALESCE(ptt.name, '') LIKE '%พรบ%'
+    )
+  `;
+
   try {
-    const [rows] = await connection.query(
+    // 1. OPD visits (exclude admitted visits where o.an is set so IPD isn't double counted)
+    const [opdRows] = await connection.query(
       `
       SELECT *
       FROM (
         SELECT
           o.vn,
+          '' AS an,
           o.hn,
           DATE_FORMAT(o.vstdate, '%Y-%m-%d') AS serviceDate,
           DATE_FORMAT(o.vsttime, '%H:%i') AS serviceTime,
@@ -457,7 +499,7 @@ const getCivilServiceSummary = async (start: string, end: string, staffOnly = fa
           CONCAT(COALESCE(pt.pname, ''), COALESCE(pt.fname, ''), ' ', COALESCE(pt.lname, '')) AS patientName,
           o.pttype,
           COALESCE(ptt.name, '') AS pttypeName,
-          UPPER(COALESCE(ptt.hipdata_code, '')) AS rightCode,
+          ${rightCodeExpr} AS rightCode,
           CASE WHEN staff.cid IS NOT NULL THEN 1 ELSE 0 END AS isHospitalStaff,
           COALESCE(staff.name, '') AS staffName,
           COALESCE(staff.department, '') AS staffDepartment,
@@ -509,12 +551,60 @@ const getCivilServiceSummary = async (start: string, end: string, staffOnly = fa
         LEFT JOIN nondrugitems ndi ON ndi.icode = oi.icode
         LEFT JOIN income inc ON inc.income = oi.income
         WHERE o.vstdate BETWEEN ? AND ?
-          AND UPPER(COALESCE(ptt.hipdata_code, '')) IN ('OFC', 'LGO')
+          AND COALESCE(o.an, '') = ''
+          AND ${rightFilterSql}
           ${staffFilterSql}
         GROUP BY o.vn
       ) civil
+      WHERE civil.rightCode <> ''
       ORDER BY civil.serviceDate DESC, civil.serviceTime DESC, civil.vn DESC
       LIMIT 20000
+      `,
+      [start, end]
+    );
+
+    // 2. IPD visits (ผู้ป่วยในรวม) from ipt table
+    const [ipdRows] = await connection.query(
+      `
+      SELECT *
+      FROM (
+        SELECT
+          COALESCE(i.vn, i.an) AS vn,
+          i.an,
+          i.hn,
+          DATE_FORMAT(i.regdate, '%Y-%m-%d') AS serviceDate,
+          DATE_FORMAT(i.regtime, '%H:%i') AS serviceTime,
+          pt.cid,
+          CONCAT(COALESCE(pt.pname, ''), COALESCE(pt.fname, ''), ' ', COALESCE(pt.lname, '')) AS patientName,
+          i.pttype,
+          COALESCE(ptt.name, '') AS pttypeName,
+          ${rightCodeExpr} AS rightCode,
+          CASE WHEN staff.cid IS NOT NULL THEN 1 ELSE 0 END AS isHospitalStaff,
+          COALESCE(staff.name, '') AS staffName,
+          COALESCE(staff.department, '') AS staffDepartment,
+          'inpatient' AS serviceGroup,
+          COALESCE(SUM(COALESCE(oi.sum_price, oi.qty * oi.unitprice, 0)), 0) AS totalAmount,
+          COALESCE(w.name, 'หอผู้ป่วยใน') AS serviceItems
+        FROM ipt i
+        JOIN pttype ptt ON ptt.pttype = i.pttype
+        LEFT JOIN patient pt ON pt.hn = i.hn
+        LEFT JOIN ward w ON w.ward = i.ward
+        LEFT JOIN (
+          SELECT TRIM(cid) AS cid, MAX(name) AS name, '' AS department
+          FROM doctor
+          WHERE COALESCE(TRIM(cid), '') <> ''
+            AND UPPER(COALESCE(Active, '')) = 'Y'
+          GROUP BY TRIM(cid)
+        ) staff ON staff.cid = TRIM(pt.cid)
+        LEFT JOIN opitemrece oi ON oi.an = i.an
+        WHERE i.regdate BETWEEN ? AND ?
+          AND ${rightFilterSql}
+          ${staffFilterSql}
+        GROUP BY i.an
+      ) ipd
+      WHERE ipd.rightCode <> ''
+      ORDER BY ipd.serviceDate DESC, ipd.serviceTime DESC, ipd.an DESC
+      LIMIT 10000
       `,
       [start, end]
     );
@@ -527,60 +617,109 @@ const getCivilServiceSummary = async (start: string, end: string, staffOnly = fa
       pcu: 'PCU / ปฐมภูมิ',
       emergency: 'อุบัติเหตุฉุกเฉิน',
       outpatient: 'ผู้ป่วยนอก',
+      inpatient: 'ผู้ป่วยในรวม',
     };
-    const detailRows = (Array.isArray(rows) ? rows : []).map((row: any) => ({
-      vn: toText(row.vn),
-      hn: toText(row.hn),
-      serviceDate: toText(row.serviceDate),
-      serviceTime: toText(row.serviceTime),
-      cid: toText(row.cid),
-      patientName: toText(row.patientName),
-      pttype: toText(row.pttype),
-      pttypeName: toText(row.pttypeName),
-      rightCode: toText(row.rightCode),
-      hipdataCode: toText(row.rightCode),
-      serviceGroup: toText(row.serviceGroup),
-      serviceLabel: labels[toText(row.serviceGroup)] || 'ไม่ระบุ',
-      serviceItems: toText(row.serviceItems),
-      totalAmount: toNumber(row.totalAmount),
-      isHospitalStaff: toNumber(row.isHospitalStaff) === 1,
-      staffName: toText(row.staffName),
-      staffDepartment: toText(row.staffDepartment),
-    }));
+
+    const allRawRows = [
+      ...(Array.isArray(opdRows) ? opdRows : []),
+      ...(Array.isArray(ipdRows) ? ipdRows : []),
+    ];
+
+    const detailRows = allRawRows
+      .map((row: any) => ({
+        vn: toText(row.vn),
+        an: toText(row.an),
+        hn: toText(row.hn),
+        serviceDate: toText(row.serviceDate),
+        serviceTime: toText(row.serviceTime),
+        cid: toText(row.cid),
+        patientName: toText(row.patientName),
+        pttype: toText(row.pttype),
+        pttypeName: toText(row.pttypeName),
+        rightCode: toText(row.rightCode),
+        hipdataCode: toText(row.rightCode),
+        serviceGroup: toText(row.serviceGroup),
+        serviceLabel: labels[toText(row.serviceGroup)] || 'ไม่ระบุ',
+        serviceItems: toText(row.serviceItems),
+        totalAmount: toNumber(row.totalAmount),
+        isHospitalStaff: toNumber(row.isHospitalStaff) === 1,
+        staffName: toText(row.staffName),
+        staffDepartment: toText(row.staffDepartment),
+      }))
+      .sort((a, b) => {
+        const dtA = `${a.serviceDate} ${a.serviceTime}`;
+        const dtB = `${b.serviceDate} ${b.serviceTime}`;
+        return dtB.localeCompare(dtA) || b.vn.localeCompare(a.vn);
+      });
 
     const categories = [...CIVIL_SERVICE_KEYS];
     const matrix = categories.map((key) => {
       const categoryRows = detailRows.filter((row) => row.serviceGroup === key);
-      const ofcRows = categoryRows.filter((row) => row.rightCode === 'OFC');
-      const lgoRows = categoryRows.filter((row) => row.rightCode === 'LGO');
+      const rights = Object.fromEntries(
+        ALL_BILLING_RIGHT_KEYS.map((rKey) => {
+          const rRows = categoryRows.filter((row) => row.rightCode === rKey);
+          return [
+            rKey,
+            {
+              visits: rRows.length,
+              amount: Number(rRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
+            },
+          ];
+        })
+      );
       return {
         key,
         label: labels[key],
         total: categoryRows.length,
         patients: new Set(categoryRows.map((row) => row.hn).filter(Boolean)).size,
         amount: Number(categoryRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
-        ofc: {
-          visits: ofcRows.length,
-          amount: Number(ofcRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
-        },
-        lgo: {
-          visits: lgoRows.length,
-          amount: Number(lgoRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
-        },
+        ofc: rights.OFC,
+        lgo: rights.LGO,
+        rights,
       };
     });
 
-    const byDate = new Map<string, { date: string; ofc: number; lgo: number; total: number }>();
+    const byDate = new Map<string, {
+      date: string;
+      ofc: number;
+      lgo: number;
+      prb: number;
+      csh: number;
+      ssoOut: number;
+      total: number;
+    }>();
     detailRows.forEach((row) => {
-      const day = byDate.get(row.serviceDate) || { date: row.serviceDate, ofc: 0, lgo: 0, total: 0 };
+      const day = byDate.get(row.serviceDate) || {
+        date: row.serviceDate,
+        ofc: 0,
+        lgo: 0,
+        prb: 0,
+        csh: 0,
+        ssoOut: 0,
+        total: 0,
+      };
       if (row.rightCode === 'OFC') day.ofc += 1;
-      if (row.rightCode === 'LGO') day.lgo += 1;
+      else if (row.rightCode === 'LGO') day.lgo += 1;
+      else if (row.rightCode === 'PRB') day.prb += 1;
+      else if (row.rightCode === 'CSH') day.csh += 1;
+      else if (row.rightCode === 'SSO_OUT') day.ssoOut += 1;
       day.total += 1;
       byDate.set(row.serviceDate, day);
     });
 
-    const ofcRows = detailRows.filter((row) => row.rightCode === 'OFC');
-    const lgoRows = detailRows.filter((row) => row.rightCode === 'LGO');
+    const byRight = ALL_BILLING_RIGHT_KEYS.map((rKey) => {
+      const rRows = detailRows.filter((row) => row.rightCode === rKey);
+      return {
+        key: rKey,
+        label: BILLING_RIGHT_LABELS[rKey] || rKey,
+        visits: rRows.length,
+        patients: new Set(rRows.map((row) => row.hn).filter(Boolean)).size,
+        amount: Number(rRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
+      };
+    });
+
+    const ofcSummary = byRight.find((r) => r.key === 'OFC')!;
+    const lgoSummary = byRight.find((r) => r.key === 'LGO')!;
     const totalAmount = detailRows.reduce((sum, row) => sum + row.totalAmount, 0);
 
     return {
@@ -590,14 +729,15 @@ const getCivilServiceSummary = async (start: string, end: string, staffOnly = fa
         totalVisits: detailRows.length,
         totalPatients: new Set(detailRows.map((row) => row.hn).filter(Boolean)).size,
         totalAmount: Number(totalAmount.toFixed(2)),
-        ofcVisits: ofcRows.length,
-        ofcAmount: Number(ofcRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
-        lgoVisits: lgoRows.length,
-        lgoAmount: Number(lgoRows.reduce((sum, row) => sum + row.totalAmount, 0).toFixed(2)),
+        ofcVisits: ofcSummary.visits,
+        ofcAmount: ofcSummary.amount,
+        lgoVisits: lgoSummary.visits,
+        lgoAmount: lgoSummary.amount,
+        byRight,
       },
       matrix,
       byDate: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
-      recent: detailRows.slice(0, 100),
+      recent: detailRows.slice(0, 150),
     };
   } finally {
     connection.release();

@@ -90,8 +90,11 @@ type VisitDetail = {
   }>;
 };
 
+type BillingRightCode = 'OFC' | 'LGO' | 'PRB' | 'CSH' | 'SSO_OUT';
+
 type CivilRow = {
   vn: string;
+  an?: string;
   hn: string;
   serviceDate: string;
   serviceTime: string;
@@ -99,9 +102,9 @@ type CivilRow = {
   patientName: string;
   pttype: string;
   pttypeName: string;
-  rightCode: 'OFC' | 'LGO';
+  rightCode: BillingRightCode;
   hipdataCode: string;
-  serviceGroup: 'thai' | 'physical' | 'dental' | 'dialysis' | 'pcu' | 'emergency' | 'outpatient';
+  serviceGroup: 'thai' | 'physical' | 'dental' | 'dialysis' | 'pcu' | 'emergency' | 'outpatient' | 'inpatient';
   serviceLabel: string;
   serviceItems: string;
   totalAmount: number;
@@ -121,6 +124,13 @@ type CivilSummary = {
     ofcAmount: number;
     lgoVisits: number;
     lgoAmount: number;
+    byRight?: Array<{
+      key: BillingRightCode;
+      label: string;
+      visits: number;
+      patients: number;
+      amount: number;
+    }>;
   };
   matrix: Array<{
     key: CivilRow['serviceGroup'];
@@ -130,8 +140,9 @@ type CivilSummary = {
     amount: number;
     ofc: { visits: number; amount: number };
     lgo: { visits: number; amount: number };
+    rights?: Record<BillingRightCode, { visits: number; amount: number }>;
   }>;
-  byDate: Array<{ date: string; ofc: number; lgo: number; total: number }>;
+  byDate: Array<{ date: string; ofc: number; lgo: number; prb?: number; csh?: number; ssoOut?: number; total: number }>;
   recent: CivilRow[];
 };
 
@@ -204,8 +215,18 @@ const serviceMeta = [
   { key: 'pcu', label: 'PCU / ปฐมภูมิ' },
   { key: 'emergency', label: 'อุบัติเหตุฉุกเฉิน' },
   { key: 'outpatient', label: 'ผู้ป่วยนอก' },
+  { key: 'inpatient', label: 'ผู้ป่วยในรวม' },
 ] as const;
 const rightMeta = ['OFC', 'LGO'] as const;
+
+const billingRightMeta: Array<{ key: BillingRightCode; short: string; label: string; cssKey: string }> = [
+  { key: 'OFC', short: 'OFC', label: 'สิทธิ์ข้าราชการ', cssKey: 'ofc' },
+  { key: 'LGO', short: 'LGO', label: 'สิทธิ์ อปท.', cssKey: 'lgo' },
+  { key: 'PRB', short: 'พรบ.', label: 'พ.ร.บ. คุ้มครองผู้ประสบภัย', cssKey: 'prb' },
+  { key: 'CSH', short: 'ชำระเงิน', label: 'ชำระเงินเอง', cssKey: 'csh' },
+  { key: 'SSO_OUT', short: 'ปกส.นอก', label: 'ประกันสังคมนอกเครือข่าย', cssKey: 'sso-out' },
+];
+const billingRightMap = Object.fromEntries(billingRightMeta.map((item) => [item.key, item])) as Record<BillingRightCode, typeof billingRightMeta[number]>;
 
 const makeDefaultTargets = (month: string): CivilTargetsData => ({
   month,
@@ -915,7 +936,7 @@ function CivilServiceMonitor() {
   const [scope, setScope] = useState<'all' | 'staff'>('all');
   const [startDate, setStartDate] = useState(currentMonthStart);
   const [endDate, setEndDate] = useState(today);
-  const [rightFilter, setRightFilter] = useState<'ALL' | 'OFC' | 'LGO'>('ALL');
+  const [rightFilter, setRightFilter] = useState<'ALL' | BillingRightCode>('ALL');
   const [serviceFilter, setServiceFilter] = useState<'all' | CivilRow['serviceGroup']>('all');
   const [data, setData] = useState<CivilSummary>(emptyCivilData);
   const [targets, setTargets] = useState<CivilTargetsData>(() => makeDefaultTargets(today.slice(0, 7)));
@@ -1013,7 +1034,8 @@ function CivilServiceMonitor() {
     setDetail(null);
     setDetailLoading(true);
     try {
-      const json = await fetchApi(`/api/telemed/visits/${encodeURIComponent(row.vn)}`);
+      const lookupId = row.an || row.vn;
+      const json = await fetchApi(`/api/telemed/visits/${encodeURIComponent(lookupId)}`);
       setDetail(json.data);
     } catch (err) {
       setError((err as Error).message);
@@ -1032,17 +1054,27 @@ function CivilServiceMonitor() {
   )), [data.recent, rightFilter, serviceFilter]);
   const maxDaily = Math.max(...data.byDate.map((row) => row.total), 1);
   const s = data.summary;
+  const rightSummaryMap = useMemo(() => {
+    const map = new Map<BillingRightCode, { visits: number; patients: number; amount: number }>();
+    (s.byRight || []).forEach((item) => map.set(item.key, item));
+    if (!map.has('OFC')) map.set('OFC', { visits: s.ofcVisits, patients: 0, amount: s.ofcAmount });
+    if (!map.has('LGO')) map.set('LGO', { visits: s.lgoVisits, patients: 0, amount: s.lgoAmount });
+    return map;
+  }, [s]);
 
   return (
     <main className="dashboard civil-dashboard">
       <header className="topbar">
         <div>
           <h1>Government Care Monitor</h1>
-          <p>{scope === 'staff' ? 'ติดตามการรับบริการของข้าราชการที่เป็นบุคลากรโรงพยาบาล โดยตรวจเลขบัตรประชาชนตรงกับตาราง doctor ที่ Active=Y' : 'ติดตามการรับบริการสิทธิ์ข้าราชการและองค์กรปกครองส่วนท้องถิ่น แยกตามจุดรับบริการ 7 หมวด'}</p>
+          <p>{scope === 'staff' ? 'ติดตามการรับบริการของบุคลากรโรงพยาบาล โดยตรวจเลขบัตรประชาชนตรงกับตาราง doctor ที่ Active=Y' : 'ติดตามการรับบริการสิทธิ์ข้าราชการ, อปท., พ.ร.บ., ชำระเงิน และประกันสังคมนอกเครือข่าย แยกตามจุดรับบริการและผู้ป่วยในรวม'}</p>
           <div className="config-line civil-config">
             <span>OFC ข้าราชการ</span>
             <span>LGO อปท.</span>
-            <span>ข้อมูลจากใบสั่ง HOSxP</span>
+            <span>พรบ.</span>
+            <span>ชำระเงิน</span>
+            <span>ประกันสังคมนอกเครือข่าย</span>
+            <span>ผู้ป่วยในรวม</span>
             {scope === 'all' ? <button type="button" className="target-settings-btn" onClick={openTargets}>ตั้งเป้าหมายรายเดือน</button> : null}
           </div>
         </div>
@@ -1060,32 +1092,54 @@ function CivilServiceMonitor() {
       </header>
 
       <div className="civil-view-tabs" role="tablist" aria-label="มุมมองสิทธิ์ข้าราชการ">
-        <button type="button" role="tab" aria-selected={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => switchScope('all')}>ภาพรวมข้าราชการ</button>
-        <button type="button" role="tab" aria-selected={scope === 'staff'} className={scope === 'staff' ? 'active' : ''} onClick={() => switchScope('staff')}>ข้าราชการในโรงพยาบาล</button>
+        <button type="button" role="tab" aria-selected={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => switchScope('all')}>ภาพรวมทุกสิทธิ์</button>
+        <button type="button" role="tab" aria-selected={scope === 'staff'} className={scope === 'staff' ? 'active' : ''} onClick={() => switchScope('staff')}>บุคลากรในโรงพยาบาล</button>
       </div>
 
       {error ? <div className="alert">{error}</div> : null}
 
-      <section className="civil-hero-metrics">
-        <article className="civil-total">
-          <span>{scope === 'staff' ? 'บริการเจ้าหน้าที่ รพ.' : 'บริการทั้งหมด'}</span>
+      <section className="civil-hero-metrics civil-hero-six">
+        <article
+          className={`civil-total ${rightFilter === 'ALL' ? 'selected' : ''}`}
+          onClick={() => setRightFilter('ALL')}
+          role="button"
+          tabIndex={0}
+        >
+          <span>{scope === 'staff' ? 'บริการเจ้าหน้าที่ รพ.' : 'บริการทั้งหมด (5 สิทธิ์)'}</span>
           <strong>{numberText(s.totalVisits)}</strong>
           <small>{numberText(s.totalPatients)} คน | มูลค่า {money(s.totalAmount)}</small>
         </article>
-        <article className="civil-right ofc">
-          <div><span>OFC</span><small>สิทธิ์ข้าราชการ</small></div>
-          <strong>{numberText(s.ofcVisits)} <em>visit</em></strong>
-          <b>{money(s.ofcAmount)}</b>
-        </article>
-        <article className="civil-right lgo">
-          <div><span>LGO</span><small>สิทธิ์ อปท.</small></div>
-          <strong>{numberText(s.lgoVisits)} <em>visit</em></strong>
-          <b>{money(s.lgoAmount)}</b>
-        </article>
+        {billingRightMeta.map((rm) => {
+          const stat = rightSummaryMap.get(rm.key) || { visits: 0, patients: 0, amount: 0 };
+          return (
+            <article
+              key={rm.key}
+              className={`civil-right ${rm.cssKey} ${rightFilter === rm.key ? 'selected' : ''}`}
+              onClick={() => setRightFilter((curr) => curr === rm.key ? 'ALL' : rm.key)}
+              role="button"
+              tabIndex={0}
+            >
+              <div><span>{rm.short}</span><small>{rm.label}</small></div>
+              <strong>{numberText(stat.visits)} <em>visit</em></strong>
+              <b>{money(stat.amount)}</b>
+            </article>
+          );
+        })}
       </section>
 
       <section className="civil-category-grid">
         {data.matrix.map((row) => {
+          const prbVisits = row.rights?.PRB?.visits || 0;
+          const cshVisits = row.rights?.CSH?.visits || 0;
+          const ssoVisits = row.rights?.SSO_OUT?.visits || 0;
+          const symbol = row.key === 'thai' ? 'ท'
+            : row.key === 'physical' ? 'ก'
+            : row.key === 'dental' ? 'ทฟ'
+            : row.key === 'dialysis' ? 'HD'
+            : row.key === 'pcu' ? 'PCU'
+            : row.key === 'emergency' ? 'ER'
+            : row.key === 'inpatient' ? 'IPD'
+            : 'OPD';
           return (
           <button
             type="button"
@@ -1093,8 +1147,8 @@ function CivilServiceMonitor() {
             className={`service-card ${row.key} ${serviceFilter === row.key ? 'selected' : ''}`}
             onClick={() => setServiceFilter((current) => current === row.key ? 'all' : row.key)}
           >
-            <div className="service-symbol">{row.key === 'thai' ? 'ท' : row.key === 'physical' ? 'ก' : row.key === 'dental' ? 'ทฟ' : row.key === 'dialysis' ? 'HD' : row.key === 'pcu' ? 'PCU' : row.key === 'emergency' ? 'ER' : 'OPD'}</div>
-            <div className="service-card-head"><strong>{row.label}</strong><span>{numberText(row.total)} visit</span></div>
+            <div className="service-symbol">{symbol}</div>
+            <div className="service-card-head"><strong>{row.label}</strong><span>{numberText(row.total)} {row.key === 'inpatient' ? 'admit' : 'visit'}</span></div>
             <div className="service-split">
               <div>
                 <span>OFC</span><strong>{numberText(row.ofc.visits)}</strong><small>{money(row.ofc.amount)}</small>
@@ -1105,6 +1159,11 @@ function CivilServiceMonitor() {
                 {scope === 'all' ? <TargetProgress target={targets.targets[`${row.key}:LGO`]} visits={row.lgo.visits} amount={row.lgo.amount} /> : null}
               </div>
             </div>
+            <div className="service-other-rights">
+              <span>พรบ. <b>{numberText(prbVisits)}</b></span>
+              <span>ชำระเงิน <b>{numberText(cshVisits)}</b></span>
+              <span>ปกส.นอก <b>{numberText(ssoVisits)}</b></span>
+            </div>
             <footer><span>{numberText(row.patients)} คน</span><strong>{money(row.amount)}</strong></footer>
           </button>
           );
@@ -1112,24 +1171,33 @@ function CivilServiceMonitor() {
       </section>
 
       <section className="civil-overview">
-        <Panel title="แนวโน้มการรับบริการ" subtitle="เปรียบเทียบจำนวน visit ของ OFC และ LGO รายวัน" end={`${numberText(s.totalVisits)} visit`}>
+        <Panel title="แนวโน้มการรับบริการ" subtitle="เปรียบเทียบจำนวน visit แยกตามสิทธิ์รายวัน" end={`${numberText(s.totalVisits)} visit`}>
           <div className="civil-daily-chart">
             {data.byDate.map((row) => (
               <div className="civil-day" key={row.date}>
                 <span>{numberText(row.total)}</span>
                 <div className="civil-bars">
-                  <i className="ofc-bar" style={{ height: `${Math.max((row.ofc / maxDaily) * 170, row.ofc ? 5 : 0)}px` }} />
-                  <i className="lgo-bar" style={{ height: `${Math.max((row.lgo / maxDaily) * 170, row.lgo ? 5 : 0)}px` }} />
+                  <i className="ofc-bar" style={{ height: `${Math.max((row.ofc / maxDaily) * 170, row.ofc ? 5 : 0)}px` }} title={`OFC: ${row.ofc}`} />
+                  <i className="lgo-bar" style={{ height: `${Math.max((row.lgo / maxDaily) * 170, row.lgo ? 5 : 0)}px` }} title={`LGO: ${row.lgo}`} />
+                  {(row.prb || 0) > 0 && <i className="prb-bar" style={{ height: `${Math.max(((row.prb || 0) / maxDaily) * 170, 5)}px` }} title={`พรบ.: ${row.prb}`} />}
+                  {(row.csh || 0) > 0 && <i className="csh-bar" style={{ height: `${Math.max(((row.csh || 0) / maxDaily) * 170, 5)}px` }} title={`ชำระเงิน: ${row.csh}`} />}
+                  {(row.ssoOut || 0) > 0 && <i className="sso-out-bar" style={{ height: `${Math.max(((row.ssoOut || 0) / maxDaily) * 170, 5)}px` }} title={`ปกส.นอก: ${row.ssoOut}`} />}
                 </div>
                 <small>{row.date.slice(5).replace('-', '/')}</small>
               </div>
             ))}
             {data.byDate.length === 0 ? <Empty text="ไม่พบข้อมูลในช่วงวันที่เลือก" /> : null}
           </div>
-          <div className="chart-legend"><span className="ofc-dot">OFC</span><span className="lgo-dot">LGO</span></div>
+          <div className="chart-legend">
+            <span className="ofc-dot">OFC</span>
+            <span className="lgo-dot">LGO</span>
+            <span className="prb-dot">พรบ.</span>
+            <span className="csh-dot">ชำระเงิน</span>
+            <span className="sso-out-dot">ปกส.นอก</span>
+          </div>
         </Panel>
 
-        <Panel title="สัดส่วนตามบริการ" subtitle="จำนวน visit แยกตามหมวดหลัก">
+        <Panel title="สัดส่วนตามบริการ" subtitle="จำนวน visit / admit แยกตามหมวดหลัก">
           <div className="civil-service-list">
             {data.matrix.map((row) => (
               <button key={row.key} onClick={() => setServiceFilter(row.key)}>
@@ -1148,34 +1216,46 @@ function CivilServiceMonitor() {
           <span>คลิกแต่ละรายการเพื่อดูรายละเอียดใบสั่ง</span>
         </div>
         <div className="segment-control">
-          {(['ALL', 'OFC', 'LGO'] as const).map((right) => (
-            <button key={right} className={rightFilter === right ? 'active' : ''} onClick={() => setRightFilter(right)}>
-              {right === 'ALL' ? 'ทั้งหมด' : right}
+          <button className={rightFilter === 'ALL' ? 'active' : ''} onClick={() => setRightFilter('ALL')}>ทั้งหมด</button>
+          {billingRightMeta.map((rm) => (
+            <button key={rm.key} className={rightFilter === rm.key ? 'active' : ''} onClick={() => setRightFilter(rm.key)}>
+              {rm.short}
             </button>
           ))}
         </div>
       </div>
 
       <section className="layout-main">
-        <Panel title="Visit ล่าสุด" subtitle={serviceFilter === 'all' ? 'ทุกหมวดบริการ' : data.matrix.find((row) => row.key === serviceFilter)?.label || ''} end={`${numberText(filteredRows.length)} รายการ`}>
+        <Panel title="รายการรับบริการล่าสุด" subtitle={serviceFilter === 'all' ? 'ทุกหมวดบริการ' : data.matrix.find((row) => row.key === serviceFilter)?.label || ''} end={`${numberText(filteredRows.length)} รายการ`}>
           <div className="table-wrap">
             <table className="civil-table">
-              <thead><tr><th>วันที่ / VN</th><th>ผู้รับบริการ</th><th>สิทธิ์</th><th>หมวดบริการ</th><th className="right">มูลค่า</th><th>รายละเอียด</th></tr></thead>
+              <thead><tr><th>วันที่ / VN / AN</th><th>ผู้รับบริการ</th><th>สิทธิ์</th><th>หมวดบริการ</th><th className="right">มูลค่า</th><th>รายละเอียด</th></tr></thead>
               <tbody>
-                {filteredRows.map((row) => (
-                  <tr key={row.vn} className={selected?.vn === row.vn ? 'selected' : ''} onClick={() => void openDetail(row)}>
-                    <td><strong>{row.serviceDate} {row.serviceTime}</strong><span>VN {row.vn} | HN {row.hn}</span></td>
+                {filteredRows.map((row) => {
+                  const rm = billingRightMap[row.rightCode];
+                  const rowKey = row.an ? `ipd-${row.an}` : `opd-${row.vn}`;
+                  const isSelected = selected ? (row.an ? selected.an === row.an : selected.vn === row.vn) : false;
+                  return (
+                  <tr key={rowKey} className={isSelected ? 'selected' : ''} onClick={() => void openDetail(row)}>
+                    <td>
+                      <strong>{row.serviceDate} {row.serviceTime}</strong>
+                      <span>{row.an ? `AN ${row.an} | HN ${row.hn}` : `VN ${row.vn} | HN ${row.hn}`}</span>
+                    </td>
                     <td>
                       <strong>{row.patientName || '-'}</strong>
                       <span>{row.cid || '-'}</span>
                       {row.isHospitalStaff ? <small className="staff-line">เจ้าหน้าที่ รพ. {row.staffName || ''}{row.staffDepartment ? ` | ${row.staffDepartment}` : ''}</small> : null}
                     </td>
-                    <td><span className={`right-badge ${row.rightCode.toLowerCase()}`}>{row.rightCode}</span><small>{row.pttypeName}</small></td>
+                    <td>
+                      <span className={`right-badge ${rm?.cssKey || row.rightCode.toLowerCase()}`}>{rm?.short || row.rightCode}</span>
+                      <small>{row.pttypeName}</small>
+                    </td>
                     <td><strong>{row.serviceLabel}</strong><span>{row.serviceItems || '-'}</span></td>
                     <td className="right money">{money(row.totalAmount)}</td>
                     <td><button className="detail-btn" type="button">เปิดใบสั่ง</button></td>
                   </tr>
-                ))}
+                  );
+                })}
                 {filteredRows.length === 0 ? <tr><td colSpan={6} className="empty-cell">ไม่พบรายการตามตัวกรอง</td></tr> : null}
               </tbody>
             </table>
