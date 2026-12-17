@@ -215,18 +215,9 @@ const serviceMeta = [
   { key: 'pcu', label: 'PCU / ปฐมภูมิ' },
   { key: 'emergency', label: 'อุบัติเหตุฉุกเฉิน' },
   { key: 'outpatient', label: 'ผู้ป่วยนอก' },
-  { key: 'inpatient', label: 'ผู้ป่วยในรวม' },
+  { key: 'inpatient', label: 'ผู้ป่วยใน' },
 ] as const;
 const rightMeta = ['OFC', 'LGO'] as const;
-
-const billingRightMeta: Array<{ key: BillingRightCode; short: string; label: string; cssKey: string }> = [
-  { key: 'OFC', short: 'OFC', label: 'สิทธิ์ข้าราชการ', cssKey: 'ofc' },
-  { key: 'LGO', short: 'LGO', label: 'สิทธิ์ อปท.', cssKey: 'lgo' },
-  { key: 'PRB', short: 'พรบ.', label: 'พ.ร.บ. คุ้มครองผู้ประสบภัย', cssKey: 'prb' },
-  { key: 'CSH', short: 'ชำระเงิน', label: 'ชำระเงินเอง', cssKey: 'csh' },
-  { key: 'SSO_OUT', short: 'ปกส.นอก', label: 'ประกันสังคมนอกเครือข่าย', cssKey: 'sso-out' },
-];
-const billingRightMap = Object.fromEntries(billingRightMeta.map((item) => [item.key, item])) as Record<BillingRightCode, typeof billingRightMeta[number]>;
 
 const makeDefaultTargets = (month: string): CivilTargetsData => ({
   month,
@@ -275,7 +266,7 @@ const fetchApi = async (path: string, options?: RequestInit) => {
 };
 
 function App() {
-  const [page, setPage] = useState<'civil' | 'telemed' | 'pcu'>('civil');
+  const [page, setPage] = useState<'civil' | 'prb' | 'sso_out' | 'cash' | 'ipd' | 'telemed' | 'pcu'>('civil');
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState(today);
   const [data, setData] = useState<TelemedSummary>(emptyData);
@@ -402,6 +393,10 @@ function App() {
         </div>
         <nav>
           <button className={page === 'civil' ? 'active' : ''} onClick={() => setPage('civil')}>สิทธิ์ข้าราชการ</button>
+          <button className={page === 'prb' ? 'active' : ''} onClick={() => setPage('prb')}>พรบ</button>
+          <button className={page === 'sso_out' ? 'active' : ''} onClick={() => setPage('sso_out')}>ประกันสังคมนอกเครือข่าย</button>
+          <button className={page === 'cash' ? 'active' : ''} onClick={() => setPage('cash')}>ชำระเงินเอง</button>
+          <button className={page === 'ipd' ? 'active' : ''} onClick={() => setPage('ipd')}>ผู้ป่วยในรวม</button>
           <button className={page === 'telemed' ? 'active' : ''} onClick={() => setPage('telemed')}>Telemed</button>
           <button className={page === 'pcu' ? 'active' : ''} onClick={() => setPage('pcu')}>รพ.สต.</button>
         </nav>
@@ -583,6 +578,14 @@ function App() {
       </main>
       ) : page === 'civil' ? (
         <CivilServiceMonitor />
+      ) : page === 'prb' ? (
+        <FundMonitor key="prb" fund="prb" />
+      ) : page === 'sso_out' ? (
+        <FundMonitor key="sso_out" fund="sso_out" />
+      ) : page === 'cash' ? (
+        <FundMonitor key="cash" fund="cash" />
+      ) : page === 'ipd' ? (
+        <IpdSummaryMonitor />
       ) : (
         <PcuMonitor />
       )}
@@ -936,7 +939,7 @@ function CivilServiceMonitor() {
   const [scope, setScope] = useState<'all' | 'staff'>('all');
   const [startDate, setStartDate] = useState(currentMonthStart);
   const [endDate, setEndDate] = useState(today);
-  const [rightFilter, setRightFilter] = useState<'ALL' | BillingRightCode>('ALL');
+  const [rightFilter, setRightFilter] = useState<'ALL' | 'OFC' | 'LGO'>('ALL');
   const [serviceFilter, setServiceFilter] = useState<'all' | CivilRow['serviceGroup']>('all');
   const [data, setData] = useState<CivilSummary>(emptyCivilData);
   const [targets, setTargets] = useState<CivilTargetsData>(() => makeDefaultTargets(today.slice(0, 7)));
@@ -1054,27 +1057,17 @@ function CivilServiceMonitor() {
   )), [data.recent, rightFilter, serviceFilter]);
   const maxDaily = Math.max(...data.byDate.map((row) => row.total), 1);
   const s = data.summary;
-  const rightSummaryMap = useMemo(() => {
-    const map = new Map<BillingRightCode, { visits: number; patients: number; amount: number }>();
-    (s.byRight || []).forEach((item) => map.set(item.key, item));
-    if (!map.has('OFC')) map.set('OFC', { visits: s.ofcVisits, patients: 0, amount: s.ofcAmount });
-    if (!map.has('LGO')) map.set('LGO', { visits: s.lgoVisits, patients: 0, amount: s.lgoAmount });
-    return map;
-  }, [s]);
 
   return (
     <main className="dashboard civil-dashboard">
       <header className="topbar">
         <div>
           <h1>Government Care Monitor</h1>
-          <p>{scope === 'staff' ? 'ติดตามการรับบริการของบุคลากรโรงพยาบาล โดยตรวจเลขบัตรประชาชนตรงกับตาราง doctor ที่ Active=Y' : 'ติดตามการรับบริการสิทธิ์ข้าราชการ, อปท., พ.ร.บ., ชำระเงิน และประกันสังคมนอกเครือข่าย แยกตามจุดรับบริการและผู้ป่วยในรวม'}</p>
+          <p>{scope === 'staff' ? 'ติดตามการรับบริการของข้าราชการที่เป็นบุคลากรโรงพยาบาล โดยตรวจเลขบัตรประชาชนตรงกับตาราง doctor ที่ Active=Y' : 'ติดตามการรับบริการสิทธิ์ข้าราชการและองค์กรปกครองส่วนท้องถิ่น แยกตามจุดรับบริการ 8 หมวด (รวมผู้ป่วยใน)'}</p>
           <div className="config-line civil-config">
             <span>OFC ข้าราชการ</span>
             <span>LGO อปท.</span>
-            <span>พรบ.</span>
-            <span>ชำระเงิน</span>
-            <span>ประกันสังคมนอกเครือข่าย</span>
-            <span>ผู้ป่วยในรวม</span>
+            <span>ข้อมูลจากใบสั่ง HOSxP</span>
             {scope === 'all' ? <button type="button" className="target-settings-btn" onClick={openTargets}>ตั้งเป้าหมายรายเดือน</button> : null}
           </div>
         </div>
@@ -1092,46 +1085,32 @@ function CivilServiceMonitor() {
       </header>
 
       <div className="civil-view-tabs" role="tablist" aria-label="มุมมองสิทธิ์ข้าราชการ">
-        <button type="button" role="tab" aria-selected={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => switchScope('all')}>ภาพรวมทุกสิทธิ์</button>
-        <button type="button" role="tab" aria-selected={scope === 'staff'} className={scope === 'staff' ? 'active' : ''} onClick={() => switchScope('staff')}>บุคลากรในโรงพยาบาล</button>
+        <button type="button" role="tab" aria-selected={scope === 'all'} className={scope === 'all' ? 'active' : ''} onClick={() => switchScope('all')}>ภาพรวมข้าราชการ</button>
+        <button type="button" role="tab" aria-selected={scope === 'staff'} className={scope === 'staff' ? 'active' : ''} onClick={() => switchScope('staff')}>ข้าราชการในโรงพยาบาล</button>
       </div>
 
       {error ? <div className="alert">{error}</div> : null}
 
-      <section className="civil-hero-metrics civil-hero-six">
-        <article
-          className={`civil-total ${rightFilter === 'ALL' ? 'selected' : ''}`}
-          onClick={() => setRightFilter('ALL')}
-          role="button"
-          tabIndex={0}
-        >
-          <span>{scope === 'staff' ? 'บริการเจ้าหน้าที่ รพ.' : 'บริการทั้งหมด (5 สิทธิ์)'}</span>
+      <section className="civil-hero-metrics">
+        <article className="civil-total">
+          <span>{scope === 'staff' ? 'บริการเจ้าหน้าที่ รพ.' : 'บริการทั้งหมด'}</span>
           <strong>{numberText(s.totalVisits)}</strong>
           <small>{numberText(s.totalPatients)} คน | มูลค่า {money(s.totalAmount)}</small>
         </article>
-        {billingRightMeta.map((rm) => {
-          const stat = rightSummaryMap.get(rm.key) || { visits: 0, patients: 0, amount: 0 };
-          return (
-            <article
-              key={rm.key}
-              className={`civil-right ${rm.cssKey} ${rightFilter === rm.key ? 'selected' : ''}`}
-              onClick={() => setRightFilter((curr) => curr === rm.key ? 'ALL' : rm.key)}
-              role="button"
-              tabIndex={0}
-            >
-              <div><span>{rm.short}</span><small>{rm.label}</small></div>
-              <strong>{numberText(stat.visits)} <em>visit</em></strong>
-              <b>{money(stat.amount)}</b>
-            </article>
-          );
-        })}
+        <article className="civil-right ofc">
+          <div><span>OFC</span><small>สิทธิ์ข้าราชการ</small></div>
+          <strong>{numberText(s.ofcVisits)} <em>visit</em></strong>
+          <b>{money(s.ofcAmount)}</b>
+        </article>
+        <article className="civil-right lgo">
+          <div><span>LGO</span><small>สิทธิ์ อปท.</small></div>
+          <strong>{numberText(s.lgoVisits)} <em>visit</em></strong>
+          <b>{money(s.lgoAmount)}</b>
+        </article>
       </section>
 
       <section className="civil-category-grid">
         {data.matrix.map((row) => {
-          const prbVisits = row.rights?.PRB?.visits || 0;
-          const cshVisits = row.rights?.CSH?.visits || 0;
-          const ssoVisits = row.rights?.SSO_OUT?.visits || 0;
           const symbol = row.key === 'thai' ? 'ท'
             : row.key === 'physical' ? 'ก'
             : row.key === 'dental' ? 'ทฟ'
@@ -1159,11 +1138,6 @@ function CivilServiceMonitor() {
                 {scope === 'all' ? <TargetProgress target={targets.targets[`${row.key}:LGO`]} visits={row.lgo.visits} amount={row.lgo.amount} /> : null}
               </div>
             </div>
-            <div className="service-other-rights">
-              <span>พรบ. <b>{numberText(prbVisits)}</b></span>
-              <span>ชำระเงิน <b>{numberText(cshVisits)}</b></span>
-              <span>ปกส.นอก <b>{numberText(ssoVisits)}</b></span>
-            </div>
             <footer><span>{numberText(row.patients)} คน</span><strong>{money(row.amount)}</strong></footer>
           </button>
           );
@@ -1171,30 +1145,21 @@ function CivilServiceMonitor() {
       </section>
 
       <section className="civil-overview">
-        <Panel title="แนวโน้มการรับบริการ" subtitle="เปรียบเทียบจำนวน visit แยกตามสิทธิ์รายวัน" end={`${numberText(s.totalVisits)} visit`}>
+        <Panel title="แนวโน้มการรับบริการ" subtitle="เปรียบเทียบจำนวน visit ของ OFC และ LGO รายวัน" end={`${numberText(s.totalVisits)} visit`}>
           <div className="civil-daily-chart">
             {data.byDate.map((row) => (
               <div className="civil-day" key={row.date}>
                 <span>{numberText(row.total)}</span>
                 <div className="civil-bars">
-                  <i className="ofc-bar" style={{ height: `${Math.max((row.ofc / maxDaily) * 170, row.ofc ? 5 : 0)}px` }} title={`OFC: ${row.ofc}`} />
-                  <i className="lgo-bar" style={{ height: `${Math.max((row.lgo / maxDaily) * 170, row.lgo ? 5 : 0)}px` }} title={`LGO: ${row.lgo}`} />
-                  {(row.prb || 0) > 0 && <i className="prb-bar" style={{ height: `${Math.max(((row.prb || 0) / maxDaily) * 170, 5)}px` }} title={`พรบ.: ${row.prb}`} />}
-                  {(row.csh || 0) > 0 && <i className="csh-bar" style={{ height: `${Math.max(((row.csh || 0) / maxDaily) * 170, 5)}px` }} title={`ชำระเงิน: ${row.csh}`} />}
-                  {(row.ssoOut || 0) > 0 && <i className="sso-out-bar" style={{ height: `${Math.max(((row.ssoOut || 0) / maxDaily) * 170, 5)}px` }} title={`ปกส.นอก: ${row.ssoOut}`} />}
+                  <i className="ofc-bar" style={{ height: `${Math.max((row.ofc / maxDaily) * 170, row.ofc ? 5 : 0)}px` }} />
+                  <i className="lgo-bar" style={{ height: `${Math.max((row.lgo / maxDaily) * 170, row.lgo ? 5 : 0)}px` }} />
                 </div>
                 <small>{row.date.slice(5).replace('-', '/')}</small>
               </div>
             ))}
             {data.byDate.length === 0 ? <Empty text="ไม่พบข้อมูลในช่วงวันที่เลือก" /> : null}
           </div>
-          <div className="chart-legend">
-            <span className="ofc-dot">OFC</span>
-            <span className="lgo-dot">LGO</span>
-            <span className="prb-dot">พรบ.</span>
-            <span className="csh-dot">ชำระเงิน</span>
-            <span className="sso-out-dot">ปกส.นอก</span>
-          </div>
+          <div className="chart-legend"><span className="ofc-dot">OFC</span><span className="lgo-dot">LGO</span></div>
         </Panel>
 
         <Panel title="สัดส่วนตามบริการ" subtitle="จำนวน visit / admit แยกตามหมวดหลัก">
@@ -1216,23 +1181,21 @@ function CivilServiceMonitor() {
           <span>คลิกแต่ละรายการเพื่อดูรายละเอียดใบสั่ง</span>
         </div>
         <div className="segment-control">
-          <button className={rightFilter === 'ALL' ? 'active' : ''} onClick={() => setRightFilter('ALL')}>ทั้งหมด</button>
-          {billingRightMeta.map((rm) => (
-            <button key={rm.key} className={rightFilter === rm.key ? 'active' : ''} onClick={() => setRightFilter(rm.key)}>
-              {rm.short}
+          {(['ALL', 'OFC', 'LGO'] as const).map((right) => (
+            <button key={right} className={rightFilter === right ? 'active' : ''} onClick={() => setRightFilter(right)}>
+              {right === 'ALL' ? 'ทั้งหมด' : right}
             </button>
           ))}
         </div>
       </div>
 
       <section className="layout-main">
-        <Panel title="รายการรับบริการล่าสุด" subtitle={serviceFilter === 'all' ? 'ทุกหมวดบริการ' : data.matrix.find((row) => row.key === serviceFilter)?.label || ''} end={`${numberText(filteredRows.length)} รายการ`}>
+        <Panel title="Visit ล่าสุด" subtitle={serviceFilter === 'all' ? 'ทุกหมวดบริการ' : data.matrix.find((row) => row.key === serviceFilter)?.label || ''} end={`${numberText(filteredRows.length)} รายการ`}>
           <div className="table-wrap">
             <table className="civil-table">
               <thead><tr><th>วันที่ / VN / AN</th><th>ผู้รับบริการ</th><th>สิทธิ์</th><th>หมวดบริการ</th><th className="right">มูลค่า</th><th>รายละเอียด</th></tr></thead>
               <tbody>
                 {filteredRows.map((row) => {
-                  const rm = billingRightMap[row.rightCode];
                   const rowKey = row.an ? `ipd-${row.an}` : `opd-${row.vn}`;
                   const isSelected = selected ? (row.an ? selected.an === row.an : selected.vn === row.vn) : false;
                   return (
@@ -1246,10 +1209,7 @@ function CivilServiceMonitor() {
                       <span>{row.cid || '-'}</span>
                       {row.isHospitalStaff ? <small className="staff-line">เจ้าหน้าที่ รพ. {row.staffName || ''}{row.staffDepartment ? ` | ${row.staffDepartment}` : ''}</small> : null}
                     </td>
-                    <td>
-                      <span className={`right-badge ${rm?.cssKey || row.rightCode.toLowerCase()}`}>{rm?.short || row.rightCode}</span>
-                      <small>{row.pttypeName}</small>
-                    </td>
+                    <td><span className={`right-badge ${row.rightCode.toLowerCase()}`}>{row.rightCode}</span><small>{row.pttypeName}</small></td>
                     <td><strong>{row.serviceLabel}</strong><span>{row.serviceItems || '-'}</span></td>
                     <td className="right money">{money(row.totalAmount)}</td>
                     <td><button className="detail-btn" type="button">เปิดใบสั่ง</button></td>
@@ -1314,6 +1274,529 @@ function CivilServiceMonitor() {
           </section>
         </div>
       ) : null}
+    </main>
+  );
+}
+
+// ─── Fund Monitor (พรบ / ประกันสังคมนอกเครือข่าย / ชำระเงินเอง) ───────────────────
+
+type FundRow = {
+  vn: string;
+  an?: string;
+  hn: string;
+  serviceDate: string;
+  serviceTime: string;
+  cid: string;
+  patientName: string;
+  pttype: string;
+  pttypeName: string;
+  hipdataCode: string;
+  visitMode: 'OPD' | 'IPD';
+  serviceGroup: CivilRow['serviceGroup'];
+  serviceLabel: string;
+  serviceItems: string;
+  totalAmount: number;
+};
+
+type FundSummary = {
+  fund: string;
+  title: string;
+  subtitle: string;
+  startDate: string;
+  endDate: string;
+  summary: {
+    totalVisits: number;
+    totalPatients: number;
+    totalAmount: number;
+    opdVisits: number;
+    opdAmount: number;
+    ipdVisits: number;
+    ipdAmount: number;
+  };
+  byService: Array<{ key: CivilRow['serviceGroup']; label: string; visits: number; patients: number; amount: number }>;
+  byPttype: Array<{ code: string; name: string; visits: number; patients: number; amount: number }>;
+  byDate: Array<{ date: string; opd: number; ipd: number; total: number; amount: number }>;
+  recent: FundRow[];
+};
+
+const emptyFundData: FundSummary = {
+  fund: '',
+  title: '',
+  subtitle: '',
+  startDate: today,
+  endDate: today,
+  summary: { totalVisits: 0, totalPatients: 0, totalAmount: 0, opdVisits: 0, opdAmount: 0, ipdVisits: 0, ipdAmount: 0 },
+  byService: [],
+  byPttype: [],
+  byDate: [],
+  recent: [],
+};
+
+const fundMetaMap: Record<'prb' | 'sso_out' | 'cash', { title: string; badge: string; tone: string }> = {
+  prb: { title: 'พ.ร.บ. คุ้มครองผู้ประสบภัยจากรถ', badge: 'พรบ.', tone: 'prb' },
+  sso_out: { title: 'ประกันสังคมนอกเครือข่าย', badge: 'ปกส.นอก', tone: 'sso-out' },
+  cash: { title: 'ชำระเงินเอง', badge: 'ชำระเงิน', tone: 'csh' },
+};
+
+function FundMonitor({ fund }: { fund: 'prb' | 'sso_out' | 'cash' }) {
+  const meta = fundMetaMap[fund];
+  const [startDate, setStartDate] = useState(currentMonthStart);
+  const [endDate, setEndDate] = useState(today);
+  const [data, setData] = useState<FundSummary>(emptyFundData);
+  const [serviceFilter, setServiceFilter] = useState<'all' | CivilRow['serviceGroup']>('all');
+  const [modeFilter, setModeFilter] = useState<'ALL' | 'OPD' | 'IPD'>('ALL');
+  const [selected, setSelected] = useState<FundRow | null>(null);
+  const [detail, setDetail] = useState<VisitDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const loadData = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const query = new URLSearchParams({ fund, startDate, endDate });
+      const json = await fetchApi(`/api/fund/summary?${query.toString()}`);
+      setData(json.data);
+      setSelected(null);
+      setDetail(null);
+    } catch (err) {
+      setData(emptyFundData);
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openDetail = async (row: FundRow) => {
+    setSelected(row);
+    setDetail(null);
+    setDetailLoading(true);
+    try {
+      const json = await fetchApi(`/api/telemed/visits/${encodeURIComponent(row.an || row.vn)}`);
+      setDetail(json.data);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  useEffect(() => { void loadData(); }, [fund]);
+
+  const filteredRows = useMemo(() => data.recent.filter((row) => (
+    (modeFilter === 'ALL' || row.visitMode === modeFilter)
+    && (serviceFilter === 'all' || row.serviceGroup === serviceFilter)
+  )), [data.recent, modeFilter, serviceFilter]);
+
+  const s = data.summary;
+  const maxDaily = Math.max(...data.byDate.map((r) => r.total), 1);
+  const maxPttype = Math.max(...data.byPttype.map((r) => r.visits), 1);
+
+  return (
+    <main className={`dashboard civil-dashboard fund-dashboard fund-${meta.tone}`}>
+      <header className="topbar">
+        <div>
+          <h1>{data.title || meta.title}</h1>
+          <p>{data.subtitle || 'ติดตามการรับบริการทั้งผู้ป่วยนอกและผู้ป่วยใน แยกตามจุดบริการจากข้อมูลใบสั่ง HOSxP'}</p>
+          <div className="config-line">
+            <span className={`right-badge ${meta.tone}`}>{meta.badge}</span>
+            <span>OPD + IPD</span>
+            <span>ข้อมูลจาก HOSxP</span>
+          </div>
+        </div>
+        <section className="filters">
+          <label>
+            <span>วันที่เริ่ม</span>
+            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+          </label>
+          <label>
+            <span>วันที่สิ้นสุด</span>
+            <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+          </label>
+          <button onClick={() => void loadData()} disabled={loading}>{loading ? 'กำลังโหลด' : 'ดึงข้อมูล'}</button>
+        </section>
+      </header>
+
+      {error ? <div className="alert">{error}</div> : null}
+
+      <section className="kpi-grid">
+        <Metric label="รายการทั้งหมด" value={numberText(s.totalVisits)} detail={`${numberText(s.totalPatients)} ผู้ป่วย`} tone="blue" />
+        <Metric label="มูลค่ารวม" value={money(s.totalAmount)} detail={s.totalVisits > 0 ? `เฉลี่ย ${money(s.totalAmount / s.totalVisits)} / ครั้ง` : '฿0.00 / ครั้ง'} tone="cyan" />
+        <Metric label="ผู้ป่วยนอก (OPD)" value={numberText(s.opdVisits)} detail={money(s.opdAmount)} tone="green" />
+        <Metric label="ผู้ป่วยใน (IPD)" value={numberText(s.ipdVisits)} detail={money(s.ipdAmount)} tone="amber" />
+      </section>
+
+      <section className="civil-category-grid">
+        {data.byService.map((row) => {
+          const symbol = row.key === 'thai' ? 'ท'
+            : row.key === 'physical' ? 'ก'
+            : row.key === 'dental' ? 'ทฟ'
+            : row.key === 'dialysis' ? 'HD'
+            : row.key === 'pcu' ? 'PCU'
+            : row.key === 'emergency' ? 'ER'
+            : row.key === 'inpatient' ? 'IPD'
+            : 'OPD';
+          return (
+            <button
+              type="button"
+              key={row.key}
+              className={`service-card compact ${row.key} ${serviceFilter === row.key ? 'selected' : ''}`}
+              onClick={() => setServiceFilter((curr) => curr === row.key ? 'all' : row.key)}
+            >
+              <div className="service-symbol">{symbol}</div>
+              <div className="service-card-head">
+                <strong>{row.label}</strong>
+                <span>{numberText(row.visits)} {row.key === 'inpatient' ? 'admit' : 'visit'}</span>
+              </div>
+              <footer><span>{numberText(row.patients)} คน</span><strong>{money(row.amount)}</strong></footer>
+            </button>
+          );
+        })}
+      </section>
+
+      <section className="civil-overview">
+        <Panel title="แนวโน้มการรับบริการรายวัน" subtitle="เปรียบเทียบผู้ป่วยนอก (OPD) และผู้ป่วยใน (IPD)" end={`${numberText(s.totalVisits)} รายการ`}>
+          <div className="civil-daily-chart">
+            {data.byDate.map((row) => (
+              <div className="civil-day" key={row.date}>
+                <span>{numberText(row.total)}</span>
+                <div className="civil-bars">
+                  <i className="ofc-bar" style={{ height: `${Math.max((row.opd / maxDaily) * 170, row.opd ? 5 : 0)}px` }} title={`OPD: ${row.opd}`} />
+                  <i className="lgo-bar" style={{ height: `${Math.max((row.ipd / maxDaily) * 170, row.ipd ? 5 : 0)}px` }} title={`IPD: ${row.ipd}`} />
+                </div>
+                <small>{row.date.slice(5).replace('-', '/')}</small>
+              </div>
+            ))}
+            {data.byDate.length === 0 ? <Empty text="ไม่พบข้อมูลในช่วงวันที่เลือก" /> : null}
+          </div>
+          <div className="chart-legend"><span className="ofc-dot">OPD</span><span className="lgo-dot">IPD</span></div>
+        </Panel>
+
+        <Panel title="แยกตามรหัสสิทธิ์ย่อย" subtitle="จำนวนครั้งและมูลค่ารวม">
+          <div className="right-list">
+            {data.byPttype.map((row) => (
+              <div className="right-row" key={row.code}>
+                <div>
+                  <strong>{row.name}</strong>
+                  <span>รหัส {row.code} | {numberText(row.patients)} คน | {money(row.amount)}</span>
+                </div>
+                <em>{numberText(row.visits)}</em>
+                <i style={{ width: `${Math.max((row.visits / maxPttype) * 100, 6)}%` }} />
+              </div>
+            ))}
+            {data.byPttype.length === 0 ? <Empty text="ไม่พบข้อมูล" /> : null}
+          </div>
+        </Panel>
+      </section>
+
+      <div className="civil-list-head">
+        <div>
+          <h2>รายการรับบริการ</h2>
+          <span>คลิกแต่ละรายการเพื่อดูรายละเอียดใบสั่งยาและค่าบริการ</span>
+        </div>
+        <div className="segment-control">
+          {(['ALL', 'OPD', 'IPD'] as const).map((m) => (
+            <button key={m} className={modeFilter === m ? 'active' : ''} onClick={() => setModeFilter(m)}>
+              {m === 'ALL' ? 'ทั้งหมด' : m}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <section className="layout-main">
+        <Panel
+          title="รายการล่าสุด"
+          subtitle={serviceFilter === 'all' ? 'ทุกหมวดบริการ' : data.byService.find((r) => r.key === serviceFilter)?.label || ''}
+          end={`${numberText(filteredRows.length)} รายการ`}
+        >
+          <div className="table-wrap">
+            <table className="civil-table">
+              <thead><tr><th>วันที่ / VN / AN</th><th>ผู้รับบริการ</th><th>สิทธิ์</th><th>หมวดบริการ</th><th className="right">มูลค่า</th><th>รายละเอียด</th></tr></thead>
+              <tbody>
+                {filteredRows.map((row) => {
+                  const rowKey = row.an ? `ipd-${row.an}` : `opd-${row.vn}`;
+                  const isSelected = selected ? (row.an ? selected.an === row.an : selected.vn === row.vn) : false;
+                  return (
+                    <tr key={rowKey} className={isSelected ? 'selected' : ''} onClick={() => void openDetail(row)}>
+                      <td>
+                        <strong>{row.serviceDate} {row.serviceTime}</strong>
+                        <span>{row.an ? `AN ${row.an} | HN ${row.hn}` : `VN ${row.vn} | HN ${row.hn}`}</span>
+                      </td>
+                      <td>
+                        <strong>{row.patientName || '-'}</strong>
+                        <span>{row.cid || '-'}</span>
+                      </td>
+                      <td>
+                        <span className={`right-badge ${meta.tone}`}>{row.visitMode}</span>
+                        <small>{row.pttypeName || row.pttype}</small>
+                      </td>
+                      <td><strong>{row.serviceLabel}</strong><span>{row.serviceItems || '-'}</span></td>
+                      <td className="right money">{money(row.totalAmount)}</td>
+                      <td><button className="detail-btn" type="button">เปิดใบสั่ง</button></td>
+                    </tr>
+                  );
+                })}
+                {filteredRows.length === 0 ? <tr><td colSpan={6} className="empty-cell">ไม่พบรายการตามตัวกรอง</td></tr> : null}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+        <DetailDrawer row={selected} detail={detail} loading={detailLoading} mode="civil" onClose={() => { setSelected(null); setDetail(null); }} />
+      </section>
+    </main>
+  );
+}
+
+// ─── IPD Summary Monitor (ผู้ป่วยในรวมทุกสิทธิ์) ───────────────────────────────────
+
+type IpdRow = {
+  vn: string;
+  an: string;
+  hn: string;
+  serviceDate: string;
+  serviceTime: string;
+  dchDate: string;
+  isDischarged: boolean;
+  cid: string;
+  patientName: string;
+  pttype: string;
+  pttypeName: string;
+  hipdataCode: string;
+  rightGroup: string;
+  rightLabel: string;
+  wardCode: string;
+  wardName: string;
+  totalAmount: number;
+};
+
+type IpdSummary = {
+  startDate: string;
+  endDate: string;
+  summary: {
+    totalAdmits: number;
+    totalPatients: number;
+    totalAmount: number;
+    avgAmount: number;
+    dischargedCount: number;
+    activeCount: number;
+  };
+  byRight: Array<{ key: string; label: string; admits: number; patients: number; amount: number }>;
+  byWard: Array<{ code: string; name: string; admits: number; patients: number; amount: number }>;
+  byDate: Array<{ date: string; admits: number; amount: number }>;
+  recent: IpdRow[];
+};
+
+const emptyIpdData: IpdSummary = {
+  startDate: today,
+  endDate: today,
+  summary: { totalAdmits: 0, totalPatients: 0, totalAmount: 0, avgAmount: 0, dischargedCount: 0, activeCount: 0 },
+  byRight: [],
+  byWard: [],
+  byDate: [],
+  recent: [],
+};
+
+function IpdSummaryMonitor() {
+  const [startDate, setStartDate] = useState(currentMonthStart);
+  const [endDate, setEndDate] = useState(today);
+  const [data, setData] = useState<IpdSummary>(emptyIpdData);
+  const [rightFilter, setRightFilter] = useState<string>('ALL');
+  const [wardFilter, setWardFilter] = useState<string>('ALL');
+  const [selected, setSelected] = useState<IpdRow | null>(null);
+  const [detail, setDetail] = useState<VisitDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const loadData = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const query = new URLSearchParams({ startDate, endDate });
+      const json = await fetchApi(`/api/ipd/summary?${query.toString()}`);
+      setData(json.data);
+      setSelected(null);
+      setDetail(null);
+    } catch (err) {
+      setData(emptyIpdData);
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openDetail = async (row: IpdRow) => {
+    setSelected(row);
+    setDetail(null);
+    setDetailLoading(true);
+    try {
+      const json = await fetchApi(`/api/telemed/visits/${encodeURIComponent(row.an || row.vn)}`);
+      setDetail(json.data);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  useEffect(() => { void loadData(); }, []);
+
+  const filteredRows = useMemo(() => data.recent.filter((row) => (
+    (rightFilter === 'ALL' || row.rightGroup === rightFilter)
+    && (wardFilter === 'ALL' || row.wardCode === wardFilter)
+  )), [data.recent, rightFilter, wardFilter]);
+
+  const s = data.summary;
+  const maxDaily = Math.max(...data.byDate.map((d) => d.admits), 1);
+  const maxWard = Math.max(...data.byWard.map((w) => w.admits), 1);
+
+  return (
+    <main className="dashboard civil-dashboard ipd-dashboard">
+      <header className="topbar">
+        <div>
+          <h1>ผู้ป่วยในรวม (IPD Monitor)</h1>
+          <p>ภาพรวมผู้ป่วยในทุกสิทธิ์การรักษาจากตาราง <code>ipt</code> แยกตามกลุ่มสิทธิ์และหอผู้ป่วย พร้อมเปิดดูใบสั่งค่ารักษาต่อ AN</p>
+          <div className="config-line">
+            <span>ทุกสิทธิ์การรักษา</span>
+            <span>ตาราง ipt + opitemrece</span>
+          </div>
+        </div>
+        <section className="filters">
+          <label>
+            <span>วันที่รับไว้ (เริ่ม)</span>
+            <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+          </label>
+          <label>
+            <span>วันที่รับไว้ (สิ้นสุด)</span>
+            <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+          </label>
+          <button onClick={() => void loadData()} disabled={loading}>{loading ? 'กำลังโหลด' : 'ดึงข้อมูล'}</button>
+        </section>
+      </header>
+
+      {error ? <div className="alert">{error}</div> : null}
+
+      <section className="kpi-grid">
+        <Metric label="ผู้ป่วยในรวม (Admit)" value={numberText(s.totalAdmits)} detail={`${numberText(s.totalPatients)} คน`} tone="blue" />
+        <Metric label="มูลค่ารักษาทั้งหมด" value={money(s.totalAmount)} detail={`เฉลี่ย ${money(s.avgAmount)} / admit`} tone="cyan" />
+        <Metric label="จำหน่ายแล้ว" value={numberText(s.dischargedCount)} detail="มีวันจำหน่าย (dchdate)" tone="green" />
+        <Metric label="นอนพักรักษาอยู่" value={numberText(s.activeCount)} detail="ยังไม่ได้จำหน่าย" tone="amber" />
+      </section>
+
+      <section className="ipd-right-grid">
+        {data.byRight.map((r) => {
+          const cssKey = r.key === 'SSO_OUT' ? 'sso-out' : r.key.toLowerCase();
+          return (
+            <button
+              type="button"
+              key={r.key}
+              className={`ipd-right-card ${cssKey} ${rightFilter === r.key ? 'selected' : ''}`}
+              onClick={() => setRightFilter((curr) => curr === r.key ? 'ALL' : r.key)}
+            >
+              <div className="ipd-right-top">
+                <span className={`right-badge ${cssKey}`}>{r.label}</span>
+                <strong>{numberText(r.admits)} <em>admit</em></strong>
+              </div>
+              <div className="ipd-right-bottom">
+                <span>{numberText(r.patients)} คน</span>
+                <b>{money(r.amount)}</b>
+              </div>
+            </button>
+          );
+        })}
+      </section>
+
+      <section className="civil-overview">
+        <Panel title="แนวโน้มผู้ป่วยในรายวัน" subtitle="จำนวนการ Admit แยกตามวันรับไว้" end={`${numberText(s.totalAdmits)} admit`}>
+          <div className="daily-chart">
+            {data.byDate.map((row) => {
+              const height = Math.max((row.admits / maxDaily) * 180, 8);
+              return (
+                <div className="day" key={row.date}>
+                  <span>{numberText(row.admits)}</span>
+                  <div className="day-bar pcu-day-bar" style={{ height }}><i style={{ height }} /></div>
+                  <small>{row.date.slice(5).replace('-', '/')}</small>
+                </div>
+              );
+            })}
+            {data.byDate.length === 0 ? <Empty text="ไม่พบข้อมูลในช่วงวันที่เลือก" /> : null}
+          </div>
+        </Panel>
+
+        <Panel title="แยกตามหอผู้ป่วย (Ward)" subtitle="คลิกเพื่อกรองตามหอผู้ป่วย">
+          <div className="right-list">
+            {data.byWard.map((w) => (
+              <div
+                className={`right-row clickable ${wardFilter === w.code ? 'active-ward' : ''}`}
+                key={w.code}
+                onClick={() => setWardFilter((curr) => curr === w.code ? 'ALL' : w.code)}
+                role="button"
+                tabIndex={0}
+              >
+                <div>
+                  <strong>{w.name}</strong>
+                  <span>{numberText(w.patients)} คน | {money(w.amount)}</span>
+                </div>
+                <em>{numberText(w.admits)}</em>
+                <i style={{ width: `${Math.max((w.admits / maxWard) * 100, 6)}%` }} />
+              </div>
+            ))}
+            {data.byWard.length === 0 ? <Empty text="ไม่พบข้อมูล" /> : null}
+          </div>
+        </Panel>
+      </section>
+
+      <div className="civil-list-head">
+        <div>
+          <h2>รายการผู้ป่วยใน</h2>
+          <span>คลิกแต่ละแถวเพื่อเปิดดูรายละเอียดใบสั่งยาและค่ารักษา</span>
+        </div>
+        {(rightFilter !== 'ALL' || wardFilter !== 'ALL') && (
+          <button type="button" className="pcu-clear-btn" onClick={() => { setRightFilter('ALL'); setWardFilter('ALL'); }}>× ล้างตัวกรองทั้งหมด</button>
+        )}
+      </div>
+
+      <section className="layout-main">
+        <Panel title="รายการ Admit ล่าสุด" subtitle={rightFilter === 'ALL' ? 'ทุกสิทธิ์การรักษา' : data.byRight.find((r) => r.key === rightFilter)?.label || ''} end={`${numberText(filteredRows.length)} รายการ`}>
+          <div className="table-wrap">
+            <table className="civil-table">
+              <thead><tr><th>วันรับไว้ / AN</th><th>ผู้ป่วย</th><th>สิทธิ์การรักษา</th><th>หอผู้ป่วย / สถานะ</th><th className="right">มูลค่า</th><th>รายละเอียด</th></tr></thead>
+              <tbody>
+                {filteredRows.map((row) => {
+                  const cssKey = row.rightGroup === 'SSO_OUT' ? 'sso-out' : row.rightGroup.toLowerCase();
+                  return (
+                    <tr key={row.an} className={selected?.an === row.an ? 'selected' : ''} onClick={() => void openDetail(row)}>
+                      <td>
+                        <strong>{row.serviceDate} {row.serviceTime}</strong>
+                        <span>AN {row.an} | HN {row.hn}</span>
+                      </td>
+                      <td>
+                        <strong>{row.patientName || '-'}</strong>
+                        <span>{row.cid || '-'}</span>
+                      </td>
+                      <td>
+                        <span className={`right-badge ${cssKey}`}>{row.rightLabel}</span>
+                        <small>{row.pttypeName || row.pttype}</small>
+                      </td>
+                      <td>
+                        <strong>{row.wardName}</strong>
+                        <span className={`chip ${row.isDischarged ? 'green' : 'amber'}`}>
+                          {row.isDischarged ? `จำหน่าย ${row.dchDate}` : 'นอนพักรักษา'}
+                        </span>
+                      </td>
+                      <td className="right money">{money(row.totalAmount)}</td>
+                      <td><button className="detail-btn" type="button">เปิดใบสั่ง</button></td>
+                    </tr>
+                  );
+                })}
+                {filteredRows.length === 0 ? <tr><td colSpan={6} className="empty-cell">ไม่พบรายการตามตัวกรอง</td></tr> : null}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+        <DetailDrawer row={selected} detail={detail} loading={detailLoading} mode="civil" onClose={() => { setSelected(null); setDetail(null); }} />
+      </section>
     </main>
   );
 }
